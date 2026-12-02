@@ -41,6 +41,7 @@ app.get('/api/health', async (_req, res) => {
   }
 });
 app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, max: 100 }), authRoutes);
+app.use('/api/groups/join', rateLimit({ windowMs: 15 * 60 * 1000, max: 8, standardHeaders: true, legacyHeaders: false }));
 app.use('/api/geo', requireAuth, rateLimit({ windowMs: 60 * 1000, max: 120 }), geoRoutes);
 app.use('/api/ai', rateLimit({ windowMs: 60 * 1000, max: 30 }), aiRoutes);
 app.use('/api', dataRoutes);

@@ -1,43 +1,80 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, parse, wrap } from '../auth.js';
-import { geocode, findPlaces, forecast, haversineKm } from './geo.js';
+import { geocode, findPlaces, forecast, route as buildRoute, haversineKm } from './geo.js';
 
 const r = Router();
 r.use(requireAuth);
 
 const aiConfigured = () => Boolean(process.env.GROQ_API_KEY);
 
-async function askClaude(system, messages, maxTokens = 1800) {
-  const groqMessages = [
+const AI_TOOLS = [
+  { type: 'function', function: { name: 'search_travel_places', description: 'Find named places near a destination using live community map data. The results may be incomplete and do not include guaranteed ratings or live availability.', parameters: { type: 'object', properties: { location: { type: 'string', description: 'City, town or destination' }, category: { type: 'string', enum: ['attractions','hotels','restaurants','gems','hospitals','pharmacy','police','indoor'] } }, required: ['location','category'], additionalProperties: false } } },
+  { type: 'function', function: { name: 'get_destination_weather', description: 'Get the current conditions and seven-day forecast for a destination.', parameters: { type: 'object', properties: { location: { type: 'string' } }, required: ['location'], additionalProperties: false } } },
+  { type: 'function', function: { name: 'calculate_road_route', description: 'Calculate an estimated road route between two named locations. Does not include live traffic.', parameters: { type: 'object', properties: { origin: { type: 'string' }, destination: { type: 'string' } }, required: ['origin','destination'], additionalProperties: false } } }
+];
+
+async function runTravelTool(name, rawArgs) {
+  let args;
+  try { args = JSON.parse(rawArgs || '{}'); } catch { throw new Error('The AI supplied invalid tool arguments.'); }
+  if (name === 'search_travel_places') {
+    const [place] = await geocode(String(args.location || '').slice(0, 120));
+    if (!place) return { found: false, message: 'Destination not found on the map.' };
+    const places = await findPlaces({ lat: place.lat, lon: place.lon, type: args.category, radius: 12000, limit: 12 });
+    return { source: 'OpenStreetMap community data', location: place.name, places: places.map(({name,kind,lat,lon,address,openingHours,distanceKm}) => ({name,kind,lat,lon,address,openingHours,distanceKm})) };
+  }
+  if (name === 'get_destination_weather') {
+    const [place] = await geocode(String(args.location || '').slice(0, 120));
+    if (!place) return { found: false, message: 'Destination not found on the map.' };
+    return { location: place.name, ...(await forecast(place.lat, place.lon)) };
+  }
+  if (name === 'calculate_road_route') {
+    const [from] = await geocode(String(args.origin || '').slice(0, 120));
+    const [to] = await geocode(String(args.destination || '').slice(0, 120));
+    if (!from || !to) return { found: false, message: 'Could not locate both route endpoints.' };
+    const result = await buildRoute([from,to]);
+    return { origin: from.name, destination: to.name, ...result, note: 'Estimated route from public OSRM demo service; no live traffic.' };
+  }
+  return { error: 'Unsupported travel tool.' };
+}
+
+async function askClaude(system, messages, maxTokens = 1800, enableTools = false) {
+  const conversation = [
     { role: 'system', content: system },
     ...messages.map((m) => ({ role: m.role, content: m.content })),
   ];
-
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
-      messages: groqMessages,
-      max_completion_tokens: maxTokens,
-    }),
-    signal: AbortSignal.timeout(60000),
-  });
-
-  if (!res.ok) {
-    const errorBody = await res.text();
-    console.error('Groq API error:', errorBody);
-    const e = new Error("The AI service returned an error. Check the GROQ_API_KEY setting in your backend's Render environment.");
-    e.status = 502;
-    throw e;
+  for (let round = 0; round < (enableTools ? 4 : 1); round += 1) {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+      body: JSON.stringify({
+        model: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
+        messages: conversation,
+        max_completion_tokens: maxTokens,
+        ...(enableTools ? { tools: AI_TOOLS, tool_choice: 'auto' } : {}),
+      }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!res.ok) {
+      const errorBody = await res.text();
+      console.error('Groq API error:', errorBody);
+      const e = new Error("The AI service returned an error. Check the GROQ_API_KEY setting in your backend's Render environment.");
+      e.status = 502;
+      throw e;
+    }
+    const data = await res.json();
+    const message = data.choices?.[0]?.message;
+    if (!message) throw Object.assign(new Error('The AI service returned an empty response.'), { status: 502 });
+    conversation.push(message);
+    if (!message.tool_calls?.length) return message.content || '';
+    for (const call of message.tool_calls) {
+      let result;
+      try { result = await runTravelTool(call.function.name, call.function.arguments); }
+      catch (error) { result = { error: error.message || 'Travel data provider is temporarily unavailable.' }; }
+      conversation.push({ role: 'tool', tool_call_id: call.id, name: call.function.name, content: JSON.stringify(result) });
+    }
   }
-
-  const data = await res.json();
-  return data.choices?.[0]?.message?.content || '';
+  return 'I gathered the available travel information, but could not finish the response. Please try a more specific question.';
 }
 
 const SYSTEM = `You are MYRAVO, a thoughtful MYRAVO travel-planning companion. Make travel feel exciting, personal, practical and easy to act on.
@@ -78,7 +115,7 @@ r.post('/chat', wrap(async (req, res) => {
     context: z.any().optional()
   }), req.body);
   if (!aiConfigured()) return res.json({ reply: demoReply(messages.at(-1).content, context), demo: true });
-  const reply = await askClaude(SYSTEM + JSON.stringify(context || {}).slice(0, 4000), messages);
+  const reply = await askClaude(SYSTEM + JSON.stringify(context || {}).slice(0, 4000), messages, 2200, true);
   res.json({ reply, demo: false });
 }));
 
