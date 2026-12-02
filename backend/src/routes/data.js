@@ -325,7 +325,7 @@ r.post('/groups', wrap(async (req, res) => {
 
 r.post('/groups/join', wrap(async (req, res) => {
   const { code } = parse(
-    z.object({ code: z.string().trim().toUpperCase().regex(/^[A-F0-9]{24}$/, 'Enter a valid 24-character group invitation code.') }),
+    z.object({ code: z.string().trim().toUpperCase().regex(/^(?:[A-F0-9]{6}|[A-F0-9]{24})$/, 'Enter a valid group invitation code.') }),
     req.body
   );
 
