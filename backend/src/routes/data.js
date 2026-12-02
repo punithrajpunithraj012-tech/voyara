@@ -13,7 +13,7 @@ const idOf = (req) => parse(z.coerce.number().int().positive(), req.params.id);
 const tripSchema = z.object({
   title: z.string().trim().min(1).max(120),
   destination: z.string().trim().min(1).max(120),
-  itinerary: z.any()
+  itinerary: z.record(z.unknown()).refine((value) => JSON.stringify(value).length <= 100000, 'Itinerary is too large.')
 });
 
 const tripOut = (t) => ({
@@ -77,6 +77,10 @@ r.get('/expenses', wrap(async (req, res) => {
 
 r.post('/expenses', wrap(async (req, res) => {
   const d = parse(expSchema, req.body);
+  if (d.tripId != null) {
+    const trip = await db.query('SELECT 1 FROM trips WHERE id=$1 AND user_id=$2', [d.tripId, req.userId]);
+    if (!trip.rowCount) return res.status(404).json({ error: 'Trip not found in your account.' });
+  }
   const result = await db.query(
     'INSERT INTO expenses (user_id,trip_id,title,amount,category) VALUES ($1,$2,$3,$4,$5) RETURNING id,title,amount,category,spent_on AS date,trip_id AS "tripId"',
     [req.userId, d.tripId ?? null, d.title, d.amount, d.category]
@@ -263,11 +267,11 @@ r.delete('/timetable/:id', wrap(async (req, res) => {
 
 // ---- Groups ----
 
-const groupOut = (g) => ({
+const groupOut = (g, userId) => ({
   id: g.id,
   name: g.name,
   code: g.code,
-  isOwner: undefined,
+  isOwner: String(g.owner_id) === String(userId),
   data: JSON.parse(g.data)
 });
 
@@ -284,12 +288,12 @@ r.get('/groups', wrap(async (req, res) => {
     'SELECT g.* FROM groups_ g JOIN group_members m ON m.group_id=g.id WHERE m.user_id=$1 ORDER BY g.id DESC',
     [req.userId]
   );
-  res.json({ groups: result.rows.map(groupOut) });
+  res.json({ groups: result.rows.map((group) => groupOut(group, req.userId)) });
 }));
 
 r.post('/groups', wrap(async (req, res) => {
   const { name } = parse(z.object({ name: z.string().trim().min(2).max(80) }), req.body);
-  const code = crypto.randomBytes(3).toString('hex').toUpperCase();
+  const code = crypto.randomBytes(12).toString('hex').toUpperCase();
 
   const userResult = await db.query('SELECT name FROM users WHERE id=$1', [req.userId]);
   if (!userResult.rows[0]) return res.status(401).json({ error: 'Account not found.' });
@@ -310,7 +314,7 @@ r.post('/groups', wrap(async (req, res) => {
       [group.id, req.userId]
     );
     await client.query('COMMIT');
-    res.status(201).json({ group: groupOut(group) });
+    res.status(201).json({ group: groupOut(group, req.userId) });
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -321,7 +325,7 @@ r.post('/groups', wrap(async (req, res) => {
 
 r.post('/groups/join', wrap(async (req, res) => {
   const { code } = parse(
-    z.object({ code: z.string().trim().toUpperCase().min(4).max(12) }),
+    z.object({ code: z.string().trim().toUpperCase().regex(/^[A-F0-9]{24}$/, 'Enter a valid 24-character group invitation code.') }),
     req.body
   );
 
@@ -365,15 +369,14 @@ r.post('/groups/join', wrap(async (req, res) => {
   }
 
   const updated = await db.query('SELECT * FROM groups_ WHERE id=$1', [g.id]);
-  res.json({ group: groupOut(updated.rows[0]) });
+  res.json({ group: groupOut(updated.rows[0], req.userId) });
 }));
 
 r.put('/groups/:id', wrap(async (req, res) => {
   const id = idOf(req);
 
-  if (!(await memberOf(id, req.userId))) {
-    return res.status(403).json({ error: 'You are not a member of this group.' });
-  }
+  const owner = await db.query('SELECT 1 FROM groups_ WHERE id=$1 AND owner_id=$2', [id, req.userId]);
+  if (!owner.rowCount) return res.status(403).json({ error: 'Only the group owner can change shared group data.' });
 
   const data = parse(
     z.object({
