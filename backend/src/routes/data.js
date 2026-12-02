@@ -372,6 +372,45 @@ r.post('/groups/join', wrap(async (req, res) => {
   res.json({ group: groupOut(updated.rows[0], req.userId) });
 }));
 
+r.post('/groups/:id/vote', wrap(async (req, res) => {
+  const id = idOf(req);
+  const { optionIndex } = parse(z.object({ optionIndex: z.number().int().min(0).max(19) }), req.body);
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const membership = await client.query(
+      'SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2',
+      [id, req.userId]
+    );
+    if (!membership.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Join this group before voting.' });
+    }
+    const selected = await client.query('SELECT data FROM groups_ WHERE id=$1 FOR UPDATE', [id]);
+    if (!selected.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Group not found.' });
+    }
+    const user = await client.query('SELECT name FROM users WHERE id=$1', [req.userId]);
+    const data = JSON.parse(selected.rows[0].data);
+    if (!data.options?.[optionIndex]) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'That destination option no longer exists.' });
+    }
+    const voter = user.rows[0].name;
+    data.options.forEach((option) => { option.votes = (option.votes || []).filter((name) => name !== voter); });
+    data.options[optionIndex].votes.push(voter);
+    const updated = await client.query('UPDATE groups_ SET data=$1 WHERE id=$2 RETURNING *', [JSON.stringify(data), id]);
+    await client.query('COMMIT');
+    res.json({ group: groupOut(updated.rows[0], req.userId) });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}));
+
 r.put('/groups/:id', wrap(async (req, res) => {
   const id = idOf(req);
 
