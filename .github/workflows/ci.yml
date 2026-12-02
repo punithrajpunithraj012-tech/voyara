@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/myravo-travel-finish
+      - enterprise/travel-foundation
   pull_request:
     branches:
       - main
