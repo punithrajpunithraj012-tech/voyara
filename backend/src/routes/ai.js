@@ -71,7 +71,7 @@ async function askClaude(system, messages, maxTokens = 1800, enableTools = false
       let result;
       try { result = await runTravelTool(call.function.name, call.function.arguments); }
       catch (error) { result = { error: error.message || 'Travel data provider is temporarily unavailable.' }; }
-      conversation.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+      conversation.push({ role: 'tool', tool_call_id: call.id, name: call.function.name, content: JSON.stringify(result) });
     }
   }
   return 'I gathered the available travel information, but could not finish the response. Please try a more specific question.';
