@@ -57,7 +57,7 @@ export default function Group() {
             <div className="card"><h3 className="mb-2 font-bold">Vote on a destination</h3>
               <ul className="space-y-2">{g.data.options.map((o, i) => (
                 <li key={i} className="flex items-center justify-between gap-2 rounded-xl bg-sand p-2.5 text-sm"><span><b>{o.name}</b> <span className="text-slate-500">{o.votes.length} vote{o.votes.length !== 1 ? 's' : ''}{o.votes.length ? `: ${o.votes.join(', ')}` : ''}</span></span>
-                  <button className={i === myVote ? 'btn-primary' : 'btn-ghost'} onClick={() => update((d) => { d.options.forEach((x) => { x.votes = x.votes.filter((v) => v !== user.name); }); if (i !== myVote) d.options[i].votes.push(user.name); })}><ThumbsUp className="h-4 w-4" /> {i === myVote ? 'Your vote' : 'Vote'}</button></li>))}</ul>
+                  <button className={i === myVote ? 'btn-primary' : 'btn-ghost'} onClick={() => run(async () => { await api(`/groups/${g.id}/vote`, { method: 'POST', body: { optionIndex: i } }); await load(); })}><ThumbsUp className="h-4 w-4" /> {i === myVote ? 'Your vote' : 'Vote'}</button></li>))}</ul>
               {canManage && <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (opt.trim()) { update((d) => d.options.push({ name: opt.trim(), votes: [] })); setOpt(''); } }}>
                 <input className="input" value={opt} onChange={(e) => setOpt(e.target.value)} placeholder="Suggest a destination" aria-label="Destination option" /><button className="btn-ghost">Add option</button></form>}</div>
 
